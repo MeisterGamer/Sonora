@@ -88,7 +88,7 @@ Optionen:
 
   SSL / HTTPS Optionen:
   --ssl                   SSL/HTTPS aktivieren
-  --ssl-mode <MODUS>      certbot (Nginx + Let's Encrypt), caddy oder custom (eigenes Zertifikat)
+  --ssl-mode <MODUS>      certbot (Nginx + Let's Encrypt), caddy, custom oder plesk
   --domain <DOMAIN>       Domain für das SSL-Zertifikat (z. B. musik.meinedomain.de)
   --email <EMAIL>         E-Mail-Adresse für Let's Encrypt Zertifikats-Registrierung
   --ssl-cert <PFAD>       Pfad zur Zertifikats-Fullchain (nur bei --ssl-mode custom)
@@ -315,8 +315,15 @@ run_interactive_wizard() {
 
   # 2. SSL-Zertifikat & Domain
   log_section "2. SSL-Zertifikat, Domain & E-Mail"
+  local has_plesk="false"
+  if [[ -x /usr/sbin/plesk || -d /opt/psa || -d /usr/local/psa ]]; then
+    has_plesk="true"
+    log_warn "Plesk wurde auf diesem Server erkannt!"
+    log_info "Bei Plesk sollte SSL & Reverse Proxy direkt über Plesk laufen (Option 4), damit Nginx/Apache nicht kollidieren."
+  fi
+
   local ssl_default="${USE_SSL}"
-  [[ -n "${SSL_DOMAIN}" ]] && ssl_default="true"
+  [[ -n "${SSL_DOMAIN}" || "${has_plesk}" == "true" ]] && ssl_default="true"
   if prompt_yes_no "SSL-Zertifikat (HTTPS) mit eigener Domain einrichten?" "${ssl_default}"; then
     USE_SSL="true"
 
@@ -328,21 +335,25 @@ run_interactive_wizard() {
 
     echo ""
     echo "  Wähle die SSL-Methode:"
-    echo "    1) Let's Encrypt automatisch mit Nginx + Certbot (Empfohlen)"
+    echo "    1) Let's Encrypt automatisch mit Nginx + Certbot (für Server ohne Plesk)"
     echo "    2) Let's Encrypt automatisch mit Caddy"
     echo "    3) Eigenes vorhandenes SSL-Zertifikat (Fullchain + Key über Nginx)"
+    echo "    4) Plesk Reverse Proxy & Plesk Let's Encrypt (Empfohlen bei Plesk-Servern)"
     local mode_default="1"
+    [[ "${has_plesk}" == "true" ]] && mode_default="4"
     [[ "${SSL_MODE}" == "caddy" ]] && mode_default="2"
     [[ "${SSL_MODE}" == "custom" ]] && mode_default="3"
+    [[ "${SSL_MODE}" == "plesk" ]] && mode_default="4"
 
     while true; do
       local mode_choice
-      mode_choice="$(prompt_text "SSL-Methode wählen (1-3)" "${mode_default}")"
+      mode_choice="$(prompt_text "SSL-Methode wählen (1-4)" "${mode_default}")"
       case "${mode_choice}" in
         1) SSL_MODE="certbot"; break ;;
         2) SSL_MODE="caddy"; break ;;
         3) SSL_MODE="custom"; break ;;
-        *) log_warn "Bitte 1, 2 oder 3 eingeben." ;;
+        4) SSL_MODE="plesk"; break ;;
+        *) log_warn "Bitte 1, 2, 3 oder 4 eingeben." ;;
       esac
     done
 
@@ -352,7 +363,7 @@ run_interactive_wizard() {
         if is_valid_email "${SSL_EMAIL}"; then break; fi
         log_warn "Bitte eine gültige E-Mail-Adresse eingeben (z. B. admin@meinedomain.de)."
       done
-    else
+    elif [[ "${SSL_MODE}" == "custom" ]]; then
       while true; do
         SSL_CERT_PATH="$(prompt_text "Pfad zur SSL-Zertifikatsdatei (fullchain.pem)" "${SSL_CERT_PATH:-/etc/ssl/certs/sonoradeck-fullchain.pem}")"
         if is_safe_path "${SSL_CERT_PATH}" && [[ -f "${SSL_CERT_PATH}" ]]; then break; fi
@@ -363,6 +374,8 @@ run_interactive_wizard() {
         if is_safe_path "${SSL_KEY_PATH}" && [[ -f "${SSL_KEY_PATH}" ]]; then break; fi
         log_warn "Datei '${SSL_KEY_PATH}' nicht gefunden. Bitte vorhandenen Pfad angeben."
       done
+    else
+      log_ok "Plesk-Modus gewählt: Nginx/Certbot werden nicht verändert; die fertige Plesk-Proxy-Konfiguration wird am Ende angezeigt."
     fi
 
     APP_URL="https://${SSL_DOMAIN}"
@@ -458,6 +471,8 @@ run_interactive_wizard() {
     echo -e "  ${BOLD}Domain:${NC}               ${SSL_DOMAIN}"
     if [[ "${SSL_MODE}" == "custom" ]]; then
       echo -e "  ${BOLD}Zertifikat / Key:${NC}     ${SSL_CERT_PATH} / ${SSL_KEY_PATH}"
+    elif [[ "${SSL_MODE}" == "plesk" ]]; then
+      echo -e "  ${BOLD}SSL-Verwaltung:${NC}       Über Plesk (Let's Encrypt + Reverse Proxy -> 127.0.0.1:${PORT})"
     else
       echo -e "  ${BOLD}Let's Encrypt E-Mail:${NC} ${SSL_EMAIL}"
     fi
@@ -509,8 +524,11 @@ validate_configuration() {
           exit 1
         fi
         ;;
+      plesk)
+        # Plesk verwaltet SSL & Reverse Proxy direkt
+        ;;
       *)
-        log_err "Ungültiger --ssl-mode '${SSL_MODE}' (erlaubt: certbot, caddy, custom)."
+        log_err "Ungültiger --ssl-mode '${SSL_MODE}' (erlaubt: certbot, caddy, custom, plesk)."
         exit 1
         ;;
     esac
@@ -1012,9 +1030,19 @@ validate_and_reload_nginx() {
   fi
 }
 
-# --- SSL / HTTPS Reverse Proxy einrichten (Certbot+Nginx, Caddy oder eigenes Zertifikat) ---
+# --- SSL / HTTPS Reverse Proxy einrichten (Certbot+Nginx, Caddy, Custom oder Plesk) ---
 setup_ssl_reverse_proxy() {
   if [[ "${USE_SSL}" != "true" ]]; then
+    return 0
+  fi
+
+  if [[ "${SSL_MODE}" == "plesk" ]]; then
+    log_info "Plesk-Modus aktiv: überspringe Standalone-Nginx/Certbot, damit Plesk unberührt bleibt."
+    # Eventuelle Reste eines vorherigen Nginx-Versuchs sauber entfernen & Plesk-Dateien wiederherstellen
+    rm -f "/etc/nginx/sites-enabled/${SERVICE_NAME}.conf" "/etc/nginx/sites-available/${SERVICE_NAME}.conf"
+    [[ -f /etc/nginx/conf.d/brotli.conf.disabled && ! -f /etc/nginx/conf.d/brotli.conf ]] && mv /etc/nginx/conf.d/brotli.conf.disabled /etc/nginx/conf.d/brotli.conf
+    [[ -f /etc/nginx/conf.d/ssl.conf.disabled && ! -f /etc/nginx/conf.d/ssl.conf ]] && mv /etc/nginx/conf.d/ssl.conf.disabled /etc/nginx/conf.d/ssl.conf
+    log_ok "Plesk-Webserver-Konfiguration bleibt geschützt. SonoraDeck lauscht lokal auf Port ${PORT}."
     return 0
   fi
 
@@ -1218,6 +1246,30 @@ print_summary() {
   echo -e "    Live-Logs:         ${BLUE}journalctl -u ${SERVICE_NAME} -f${NC}"
   echo -e "    Neu starten:       ${BLUE}systemctl restart ${SERVICE_NAME}${NC}"
   echo -e "    Stoppen:           ${BLUE}systemctl stop ${SERVICE_NAME}${NC}"
+  if [[ "${SSL_MODE}" == "plesk" ]]; then
+    echo ""
+    echo -e "  ${CYAN}${BOLD}Plesk Einrichtung (1x in Plesk einfügen):${NC}"
+    echo -e "    1. In Plesk die Domain ${BOLD}${SSL_DOMAIN}${NC} öffnen -> SSL/TLS -> Let's Encrypt aktivieren."
+    echo -e "    2. Unter ${BOLD}Hosting & DNS -> Apache & nginx -> Zusätzliche nginx-Anweisungen${NC} einfügen:"
+    echo -e "${YELLOW}"
+    cat <<PLESK_EOF
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        client_max_body_size 256M;
+    }
+PLESK_EOF
+    echo -e "${NC}"
+  fi
   echo ""
   echo -e "  ${YELLOW}Wichtig für Updates & Backups:${NC}"
   echo -e "    Sichere regelmäßig ${BOLD}${DATA_DIR}/${NC} und ${BOLD}${INSTALL_DIR}/.env${NC}."

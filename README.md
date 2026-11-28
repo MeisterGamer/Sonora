@@ -71,7 +71,8 @@ sudo ./install.sh
 Der interaktive Terminal-Assistent führt dich Schritt für Schritt durch:
 1. **System & Netzwerk:** Installationsverzeichnis, interner Port (`9000`) und Linux-Systembenutzer.
 2. **SSL-Zertifikat, Domain & E-Mail:**
-   - **Let's Encrypt mit Nginx + Certbot** *(Empfohlen)* – inkl. WebSocket-Support, Live-Audio-Streaming (`proxy_buffering off`), HTTP→HTTPS-Redirect und automatischer Verlängerung (`certbot.timer`).
+   - **Plesk Reverse Proxy & Plesk Let's Encrypt** *(Automatisch vorausgewählt, wenn Plesk erkannt wird)* – lässt Plesks eigenen Nginx/Apache unangetastet und gibt die fertigen Plesk-Nginx-Anweisungen für Port `9000` aus.
+   - **Let's Encrypt mit Nginx + Certbot** *(für Server ohne Plesk)* – inkl. WebSocket-Support, Live-Audio-Streaming (`proxy_buffering off`), HTTP→HTTPS-Redirect und automatischer Verlängerung (`certbot.timer`).
    - **Let's Encrypt mit Caddy** – vollautomatisches HTTPS über Caddyfile.
    - **Eigenes SSL-Zertifikat** – Angabe von `fullchain.pem` und `privkey.pem` über Nginx.
 3. **Datenbank, Verschlüsselung & automatische Backups:**
@@ -97,7 +98,7 @@ sudo ./install.sh --non-interactive --ssl --ssl-mode certbot --domain musik.mein
 | `--user <BENUTZER>` | Unprivilegierter Linux-Systembenutzer | `sonoradeck` |
 | `--app-url <URL>` | Öffentliche Basis-URL (für OAuth-Redirects & `.env`) | `https://<Domain>` bzw. `http://<IP>:9000` |
 | `--ssl` | SSL/HTTPS aktivieren | *(interaktiv)* |
-| `--ssl-mode <MODUS>` | `certbot` (Nginx + Let's Encrypt), `caddy` oder `custom` | `certbot` |
+| `--ssl-mode <MODUS>` | `plesk`, `certbot` (Nginx + Let's Encrypt), `caddy` oder `custom` | `plesk` (mit Plesk) / `certbot` |
 | `--domain <DOMAIN>` | Domain für das SSL-Zertifikat (z. B. `musik.meinedomain.de`) | – |
 | `--email <EMAIL>` | E-Mail-Adresse für Let's Encrypt | – |
 | `--ssl-cert <PFAD>` | Pfad zur Fullchain-Datei (bei `--ssl-mode custom`) | – |
