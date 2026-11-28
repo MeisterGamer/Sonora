@@ -44,6 +44,15 @@ export function LoginView() {
     configured: boolean;
     redirectUri: string;
   } | null>(null);
+  const [botPublicStatus, setBotPublicStatus] = useState<{
+    isPlaying: boolean;
+    discordVoiceConnected: boolean;
+    ts3Connected: boolean;
+    activeChannelLabel: string;
+    currentTrackTitle: string;
+    currentTrackArtist: string;
+    queueCount: number;
+  } | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
@@ -69,8 +78,45 @@ export function LoginView() {
       .catch(() => {
         // non-blocking
       });
+
+    const loadBotStatus = () => {
+      fetch('/api/bot/public-status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            d: {
+              isPlaying?: boolean;
+              discordVoiceConnected?: boolean;
+              ts3Connected?: boolean;
+              activeChannelLabel?: string;
+              currentTrackTitle?: string;
+              currentTrackArtist?: string;
+              queueCount?: number;
+            } | null
+          ) => {
+            if (active && d) {
+              setBotPublicStatus({
+                isPlaying: Boolean(d.isPlaying),
+                discordVoiceConnected: Boolean(d.discordVoiceConnected),
+                ts3Connected: Boolean(d.ts3Connected),
+                activeChannelLabel: String(d.activeChannelLabel || ''),
+                currentTrackTitle: String(d.currentTrackTitle || ''),
+                currentTrackArtist: String(d.currentTrackArtist || ''),
+                queueCount: Number(d.queueCount || 0),
+              });
+            }
+          }
+        )
+        .catch(() => {
+          // non-blocking
+        });
+    };
+
+    loadBotStatus();
+    const timer = window.setInterval(loadBotStatus, 20_000);
     return () => {
       active = false;
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -175,8 +221,35 @@ export function LoginView() {
                 </div>
 
                 <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                  Kein automatischer Login — melde dich für jede Sitzung explizit mit Discord oder Google an. Nach 30 Minuten Inaktivität erfolgt eine automatische Abmeldung.
+                  Kein automatischer Login — beim Abmelden oder nach 30 Minuten Inaktivität endet nur deine Webinterface-Sitzung, der Musik-Bot läuft im Sprachkanal unverändert weiter.
                 </p>
+
+                {botPublicStatus &&
+                  (botPublicStatus.isPlaying || botPublicStatus.discordVoiceConnected) && (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 flex items-start gap-2.5">
+                      <span className="mt-1 w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                          Musik-Bot läuft im Hintergrund weiter
+                          {botPublicStatus.activeChannelLabel
+                            ? ` · ${botPublicStatus.activeChannelLabel}`
+                            : ''}
+                        </p>
+                        {botPublicStatus.currentTrackTitle && (
+                          <p className="text-[11px] text-emerald-900/80 dark:text-emerald-100/80 truncate">
+                            {botPublicStatus.isPlaying ? 'Spielt gerade: ' : 'Pausiert: '}
+                            {botPublicStatus.currentTrackTitle}
+                            {botPublicStatus.currentTrackArtist
+                              ? ` — ${botPublicStatus.currentTrackArtist}`
+                              : ''}
+                            {botPublicStatus.queueCount > 0
+                              ? ` (+${botPublicStatus.queueCount} in Warteschlange)`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                 {sessionNotice && !authError && (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">

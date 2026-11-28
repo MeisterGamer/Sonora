@@ -2329,13 +2329,17 @@ setInterval(() => {
     voiceIdleSinceMs = null;
     return;
   }
-  const autoMin = activeSrv?.autoDisconnectMin ?? 10;
+  const globalAutoMin = getPublicSetupConfig().media.autoDisconnectMin;
+  const autoMin = activeSrv?.autoDisconnectMin ?? globalAutoMin ?? 10;
   if (autoMin <= 0) {
     voiceIdleSinceMs = null;
     return;
   }
+  // Independent of webinterface sessions (wsSessions): only checks actual Discord voice activity & listeners.
   const humans = discordRuntime.getHumanVoiceListenerCount();
-  const isIdle = !botState.isPlaying || humans === 0;
+  const isAudioActive =
+    botState.isPlaying || dc.playerStatus === 'playing' || dc.playerStatus === 'buffering';
+  const isIdle = !isAudioActive || humans === 0;
   if (!isIdle) {
     voiceIdleSinceMs = null;
     return;
@@ -5559,7 +5563,25 @@ app.post('/api/auth/activity', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true, idleTimeoutMs: SESSION_IDLE_TIMEOUT_MS });
 });
 
+// Public non-sensitive runtime status so logged-out users can see that the music bot keeps running
+app.get('/api/bot/public-status', (_req, res) => {
+  const dc = discordRuntime.getStatus();
+  res.json({
+    isPlaying: Boolean(botState.isPlaying),
+    discordGatewayConnected: Boolean(dc.gatewayConnected),
+    discordVoiceConnected: Boolean(dc.voiceConnected),
+    ts3Connected: Boolean(botState.ts3Bridge.connected),
+    activeChannelLabel: dc.activeVoiceChannelName || (botState.ts3Bridge.connected ? botState.ts3Bridge.channelLabel : ''),
+    currentTrackTitle: botState.currentTrack?.title || '',
+    currentTrackArtist: botState.currentTrack?.artist || '',
+    isLive: Boolean(botState.currentTrack?.isLive),
+    queueCount: botState.queue.length,
+  });
+});
+
 app.post('/api/auth/logout', async (req: AuthedRequest, res) => {
+  // IMPORTANT: Logging out of the webinterface ONLY ends the browser session.
+  // Server-side Discord/TS3 music playback, queue auto-advance, and voice connections stay active!
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
@@ -5574,7 +5596,11 @@ app.post('/api/auth/logout', async (req: AuthedRequest, res) => {
     'Set-Cookie',
     `${DISCORD_SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
   );
-  res.json({ ok: true });
+  const dc = discordRuntime.getStatus();
+  res.json({
+    ok: true,
+    botRunningInBackground: Boolean(botState.isPlaying || dc.voiceConnected || botState.ts3Bridge.connected),
+  });
 });
 
 app.put('/api/users/directory/:uid/role', requireAuth, (req: AuthedRequest, res) => {
@@ -5610,6 +5636,7 @@ app.put('/api/users/directory/:uid/role', requireAuth, (req: AuthedRequest, res)
 });
 
 app.post('/api/auth/discord/logout', async (req: AuthedRequest, res) => {
+  // Webinterface session logout only — Discord/TS3 music bot continues running uninterrupted.
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
@@ -5622,7 +5649,11 @@ app.post('/api/auth/discord/logout', async (req: AuthedRequest, res) => {
     'Set-Cookie',
     `${DISCORD_SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
   );
-  res.json({ ok: true });
+  const dc = discordRuntime.getStatus();
+  res.json({
+    ok: true,
+    botRunningInBackground: Boolean(botState.isPlaying || dc.voiceConnected || botState.ts3Bridge.connected),
+  });
 });
 
 // =========================================================================

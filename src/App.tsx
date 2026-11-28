@@ -350,7 +350,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void logout()}
-              title="Abmelden"
+              title="Vom Webinterface abmelden (Musik-Bot läuft weiter)"
               className="p-2 rounded-lg text-stone-400 hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer shrink-0 transition-colors"
             >
               <LogOut className="w-4 h-4" />
@@ -416,6 +416,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void logout()}
+                  title="Vom Webinterface abmelden (Musik-Bot läuft weiter)"
                   className="p-2 text-stone-400"
                 >
                   <LogOut className="w-4 h-4" />

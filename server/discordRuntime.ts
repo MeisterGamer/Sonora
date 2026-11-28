@@ -282,6 +282,17 @@ class DiscordBotRuntime {
     autoGuildId?: string;
     autoVoiceChannelId?: string;
   } | null = null;
+  private pendingResumeAfterReconnect: {
+    track: DiscordPlayableTrack;
+    options: {
+      volume: number;
+      muted: boolean;
+      filter: string;
+      autoGuildId?: string;
+      autoVoiceChannelId?: string;
+    };
+    resumeSec: number;
+  } | null = null;
   private activePlaybackStartedAtMs = 0;
   private activePlaybackOffsetSec = 0;
   private activeFfmpegExitCode: number | null = null;
@@ -509,7 +520,12 @@ class DiscordBotRuntime {
         if (res.ok) {
           this.status.voiceReconnectCount += 1;
           this.voiceReconnectAttempts = 0;
+          const pending = this.pendingResumeAfterReconnect;
+          this.pendingResumeAfterReconnect = null;
           this.emitChange();
+          if (pending && !this.intentionalVoiceDisconnect) {
+            void this.playTrackInternal(pending.track, pending.options, pending.resumeSec, true);
+          }
         }
       });
     }, delayMs);
@@ -591,13 +607,26 @@ class DiscordBotRuntime {
       return 0;
     }
     const guild = this.client.guilds.cache.get(this.status.activeGuildId);
-    const channel = guild?.channels.cache.get(this.status.activeVoiceChannelId);
-    if (!channel || !channel.isVoiceBased()) return 0;
-    let humans = 0;
-    for (const member of channel.members.values()) {
-      if (!member.user?.bot) humans += 1;
+    if (!guild) return 0;
+    const botUserId = this.client.user?.id || this.status.botId;
+    const humanIds = new Set<string>();
+    // Primary source: guild.voiceStates.cache works reliably with GuildVoiceStates intent
+    // even without the privileged GuildMembers intent (where channel.members may be empty).
+    for (const vs of guild.voiceStates.cache.values()) {
+      if (vs.channelId !== this.status.activeVoiceChannelId) continue;
+      if (vs.id === botUserId) continue;
+      if (vs.member?.user?.bot) continue;
+      humanIds.add(vs.id);
     }
-    return humans;
+    // Supplement from channel.members cache if populated
+    const channel = guild.channels.cache.get(this.status.activeVoiceChannelId);
+    if (channel && channel.isVoiceBased()) {
+      for (const member of channel.members.values()) {
+        if (member.id === botUserId || member.user?.bot) continue;
+        humanIds.add(member.id);
+      }
+    }
+    return humanIds.size;
   }
 
   getLiveTextChannelName(guildId: string, channelId: string): string {
@@ -1490,12 +1519,33 @@ class DiscordBotRuntime {
 
       connection.on(VoiceConnectionStatus.Destroyed, () => {
         if (this.activeConnection !== connection) return;
+        const shouldAutoResume =
+          !this.intentionalVoiceDisconnect &&
+          Boolean(this.activeTrackRef) &&
+          Boolean(this.activePlayOptions);
+        if (shouldAutoResume && this.activeTrackRef && this.activePlayOptions) {
+          const elapsedSec =
+            this.activePlaybackStartedAtMs > 0 && !this.activeTrackIsLive
+              ? Math.max(
+                  0,
+                  Math.floor(
+                    this.activePlaybackOffsetSec +
+                      (Date.now() - this.activePlaybackStartedAtMs) / 1000
+                  )
+                )
+              : 0;
+          this.pendingResumeAfterReconnect = {
+            track: this.activeTrackRef,
+            options: { ...this.activePlayOptions },
+            resumeSec: this.activeTrackIsLive ? 0 : elapsedSec,
+          };
+        }
         this.activeConnection = null;
         this.status.voiceConnected = false;
         this.status.voiceState = 'disconnected';
         this.status.activeVoiceChannelId = '';
         this.status.activeVoiceChannelName = '';
-        this.stopAudio();
+        this.stopAudio(shouldAutoResume);
         this.emitChange();
         if (!this.intentionalVoiceDisconnect) {
           this.scheduleVoiceSelfHeal();
@@ -2799,13 +2849,16 @@ class DiscordBotRuntime {
     }
   }
 
-  stopAudio(): void {
+  stopAudio(preservePendingResume = false): void {
     this.playRequestSeq += 1;
     this.activeTrackId = '';
     this.activeTrackIsLive = false;
     this.activeTrackRef = null;
     this.activeRecoveryCount = 0;
     this.activeFailedInputUrls.clear();
+    if (!preservePendingResume) {
+      this.pendingResumeAfterReconnect = null;
+    }
     this.audioPlayer.stop(true);
     this.killActiveFfmpeg();
     this.activeResource = null;
@@ -2814,11 +2867,12 @@ class DiscordBotRuntime {
 
   leaveVoice(): void {
     this.intentionalVoiceDisconnect = true;
+    this.pendingResumeAfterReconnect = null;
     this.clearVoiceReconnectTimer();
     this.voiceReconnectAttempts = 0;
     this.desiredGuildId = '';
     this.desiredVoiceChannelId = '';
-    this.stopAudio();
+    this.stopAudio(false);
     const conn = this.activeConnection || (this.status.activeGuildId ? getVoiceConnection(this.status.activeGuildId) : null);
     this.activeConnection = null;
     if (conn && conn.state.status !== VoiceConnectionStatus.Destroyed) {

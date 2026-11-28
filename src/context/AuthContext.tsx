@@ -362,10 +362,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAccessInfo(null);
         if (reason === 'inactivity') {
           setSessionNotice(
-            'Du wurdest nach 30 Minuten Inaktivität automatisch abgemeldet. Bitte melde dich erneut an.'
+            'Du wurdest nach 30 Minuten Inaktivität automatisch vom Webinterface abgemeldet. Der Musik-Bot läuft im Hintergrund unverändert weiter.'
           );
         } else {
-          setSessionNotice(null);
+          setSessionNotice(
+            'Du wurdest vom Webinterface abgemeldet. Der Musik-Bot läuft im Hintergrund unverändert weiter.'
+          );
         }
         try {
           await fetch('/api/auth/logout', {
