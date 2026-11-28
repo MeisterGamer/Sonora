@@ -952,7 +952,7 @@ EOF
   log_ok "Täglicher Backup-Timer '${SERVICE_NAME}-backup.timer' aktiviert (04:00 Uhr, 14 Tage Aufbewahrung)."
 }
 
-# --- Nginx Konfiguration prüfen & bekannte Altkonfigurations-Fehler (z. B. brotli.conf / ssl.conf) automatisch beheben ---
+# --- Nginx Konfiguration prüfen, Altkonfigurations-Fehler beheben & sauber starten ---
 validate_and_reload_nginx() {
   local test_out=""
   local attempt=0
@@ -961,9 +961,7 @@ validate_and_reload_nginx() {
   while (( attempt < 5 )); do
     attempt=$((attempt + 1))
     if test_out="$(nginx -t 2>&1)"; then
-      systemctl enable nginx
-      systemctl reload-or-restart nginx
-      return 0
+      break
     fi
 
     if echo "${test_out}" | grep -qi 'unknown directive "brotli"' && [[ "${tried_brotli_pkg}" == "false" ]]; then
@@ -987,8 +985,31 @@ validate_and_reload_nginx() {
   done
 
   nginx -t
-  systemctl enable nginx
-  systemctl reload-or-restart nginx
+  systemctl enable nginx >/dev/null 2>&1 || true
+
+  if ! systemctl reload-or-restart nginx; then
+    local err_log
+    err_log="$(journalctl -u nginx -n 20 --no-pager 2>&1 || true)"
+
+    # Falls IPv6 auf dem Server deaktiviert ist, listen [::]: Zeilen entfernen und neu starten
+    if echo "${err_log}" | grep -qiE '\[::\]|Cannot assign requested address|Address family not supported'; then
+      log_warn "IPv6-Bindung für Nginx fehlgeschlagen – wechsle auf reines IPv4 und starte Nginx neu..."
+      sed -i '/listen \[::\]:/d' "/etc/nginx/sites-available/${SERVICE_NAME}.conf" 2>/dev/null || true
+      if systemctl restart nginx; then
+        return 0
+      fi
+    fi
+
+    log_err "Nginx konnte nicht gestartet werden!"
+    echo -e "${YELLOW}--- Letzte Nginx-Fehlermeldungen ---${NC}" >&2
+    echo "${err_log}" >&2
+    echo -e "${YELLOW}--- Belegte Ports 80 / 443 ---${NC}" >&2
+    ss -tulpn 2>/dev/null | grep -E ':(80|443)\b' >&2 || true
+    log_warn "Falls ein anderer Webserver (z. B. Apache2 oder Caddy) Port 80/443 belegt:"
+    log_warn "  - Entweder anderen Webserver stoppen (z. B. 'sudo systemctl disable --now apache2'),"
+    log_warn "  - oder SonoraDeck über deinen vorhandenen Webserver auf 127.0.0.1:${PORT} weiterleiten."
+    exit 1
+  fi
 }
 
 # --- SSL / HTTPS Reverse Proxy einrichten (Certbot+Nginx, Caddy oder eigenes Zertifikat) ---
@@ -1032,13 +1053,19 @@ EOF
 
   local nginx_avail="/etc/nginx/sites-available/${SERVICE_NAME}.conf"
   local nginx_enabled="/etc/nginx/sites-enabled/${SERVICE_NAME}.conf"
+  local ipv6_listen_80=""
+  local ipv6_listen_443=""
+  if [[ -f /proc/net/if_inet6 ]]; then
+    ipv6_listen_80="    listen [::]:80;"
+    ipv6_listen_443="    listen [::]:443 ssl http2;"
+  fi
 
   if [[ "${SSL_MODE}" == "certbot" ]]; then
     # HTTP-VHost erstellen, dann automatisch von Certbot auf HTTPS + Redirect upgraden lassen
     cat > "${nginx_avail}" <<EOF
 server {
     listen 80;
-    listen [::]:80;
+${ipv6_listen_80}
     server_name ${SSL_DOMAIN};
 
     client_max_body_size 256M;
@@ -1077,14 +1104,14 @@ EOF
     cat > "${nginx_avail}" <<EOF
 server {
     listen 80;
-    listen [::]:80;
+${ipv6_listen_80}
     server_name ${SSL_DOMAIN};
     return 301 https://\$host\$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+${ipv6_listen_443}
     server_name ${SSL_DOMAIN};
 
     ssl_certificate     ${SSL_CERT_PATH};
