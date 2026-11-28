@@ -222,6 +222,11 @@ is_safe_path() {
   [[ "$1" == /* && "$1" != *$'\n'* && "$1" != *";"* && "$1" != *"&"* && "$1" != *"|"* ]]
 }
 
+is_plesk_installed() {
+  [[ -x /usr/sbin/plesk || -d /opt/psa || -d /usr/local/psa || -f /etc/psa/psa.conf ]] \
+    || systemctl list-unit-files sw-cp-server.service 2>/dev/null | grep -q sw-cp-server
+}
+
 prompt_text() {
   local label="$1"
   local default_val="$2"
@@ -316,10 +321,10 @@ run_interactive_wizard() {
   # 2. SSL-Zertifikat & Domain
   log_section "2. SSL-Zertifikat, Domain & E-Mail"
   local has_plesk="false"
-  if [[ -x /usr/sbin/plesk || -d /opt/psa || -d /usr/local/psa ]]; then
+  if is_plesk_installed; then
     has_plesk="true"
-    log_warn "Plesk wurde auf diesem Server erkannt!"
-    log_info "Bei Plesk sollte SSL & Reverse Proxy direkt über Plesk laufen (Option 4), damit Nginx/Apache nicht kollidieren."
+    log_warn "Plesk wurde auf diesem Server erkannt – Plesk bleibt vollständig unberührt!"
+    log_info "SSL & Reverse Proxy werden über Plesk eingerichtet (Option 4), damit Apache/Nginx nicht kollidieren."
   fi
 
   local ssl_default="${USE_SSL}"
@@ -1036,13 +1041,19 @@ setup_ssl_reverse_proxy() {
     return 0
   fi
 
+  # Sicherheitsnetz: Auf Plesk-Servern niemals Standalone-Nginx/Certbot gegen Plesk starten!
+  if is_plesk_installed && [[ "${SSL_MODE}" != "plesk" ]]; then
+    log_warn "Plesk erkannt: wechsle automatisch in den sicheren Plesk-Modus, damit Plesk/Apache2 nicht gestört werden."
+    SSL_MODE="plesk"
+  fi
+
   if [[ "${SSL_MODE}" == "plesk" ]]; then
-    log_info "Plesk-Modus aktiv: überspringe Standalone-Nginx/Certbot, damit Plesk unberührt bleibt."
+    log_info "Plesk-Modus aktiv: Plesk bleibt vollständig unberührt (kein Standalone-Nginx/Certbot)."
     # Eventuelle Reste eines vorherigen Nginx-Versuchs sauber entfernen & Plesk-Dateien wiederherstellen
     rm -f "/etc/nginx/sites-enabled/${SERVICE_NAME}.conf" "/etc/nginx/sites-available/${SERVICE_NAME}.conf"
     [[ -f /etc/nginx/conf.d/brotli.conf.disabled && ! -f /etc/nginx/conf.d/brotli.conf ]] && mv /etc/nginx/conf.d/brotli.conf.disabled /etc/nginx/conf.d/brotli.conf
     [[ -f /etc/nginx/conf.d/ssl.conf.disabled && ! -f /etc/nginx/conf.d/ssl.conf ]] && mv /etc/nginx/conf.d/ssl.conf.disabled /etc/nginx/conf.d/ssl.conf
-    log_ok "Plesk-Webserver-Konfiguration bleibt geschützt. SonoraDeck lauscht lokal auf Port ${PORT}."
+    log_ok "Plesk-Konfiguration bleibt geschützt. SonoraDeck lauscht lokal auf 127.0.0.1:${PORT}."
     return 0
   fi
 
@@ -1248,27 +1259,22 @@ print_summary() {
   echo -e "    Stoppen:           ${BLUE}systemctl stop ${SERVICE_NAME}${NC}"
   if [[ "${SSL_MODE}" == "plesk" ]]; then
     echo ""
-    echo -e "  ${CYAN}${BOLD}Plesk Einrichtung (1x in Plesk einfügen):${NC}"
-    echo -e "    1. In Plesk die Domain ${BOLD}${SSL_DOMAIN}${NC} öffnen -> SSL/TLS -> Let's Encrypt aktivieren."
-    echo -e "    2. Unter ${BOLD}Hosting & DNS -> Apache & nginx -> Zusätzliche nginx-Anweisungen${NC} einfügen:"
+    echo -e "  ${CYAN}${BOLD}Plesk Einrichtung (Plesk bleibt 100% unverändert):${NC}"
+    echo -e "    1. In Plesk die Domain ${BOLD}${SSL_DOMAIN}${NC} öffnen -> ${BOLD}SSL/TLS-Zertifikate -> Let's Encrypt${NC} aktivieren."
+    echo -e "    2. Unter ${BOLD}Hosting & DNS -> Apache & nginx -> Zusätzliche HTTPS-Anweisungen (Apache)${NC} einfügen:"
     echo -e "${YELLOW}"
-    cat <<PLESK_EOF
-    location / {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        proxy_buffering off;
-        client_max_body_size 256M;
-    }
-PLESK_EOF
+    cat <<PLESK_APACHE_EOF
+    ProxyPreserveHost On
+    ProxyRequests Off
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule /(.*) ws://127.0.0.1:${PORT}/\$1 [P,L]
+    ProxyPass / http://127.0.0.1:${PORT}/ flushpackets=on
+    ProxyPassReverse / http://127.0.0.1:${PORT}/
+PLESK_APACHE_EOF
     echo -e "${NC}"
+    echo -e "    (Falls in Plesk der nginx-Proxy-Modus aktiv ist, stattdessen in ${BOLD}Zusätzliche nginx-Anweisungen${NC}:"
+    echo -e "     ${BLUE}location / { proxy_pass http://127.0.0.1:${PORT}; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection \"upgrade\"; proxy_set_header Host \$host; proxy_buffering off; }${NC})"
   fi
   echo ""
   echo -e "  ${YELLOW}Wichtig für Updates & Backups:${NC}"
