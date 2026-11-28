@@ -952,6 +952,37 @@ EOF
   log_ok "Täglicher Backup-Timer '${SERVICE_NAME}-backup.timer' aktiviert (04:00 Uhr, 14 Tage Aufbewahrung)."
 }
 
+# --- Nginx Konfiguration prüfen & bekannte Altkonfigurations-Fehler (z. B. fehlendes Brotli-Modul) automatisch beheben ---
+validate_and_reload_nginx() {
+  local test_out=""
+  if ! test_out="$(nginx -t 2>&1)"; then
+    if echo "${test_out}" | grep -qi 'unknown directive "brotli"'; then
+      log_warn "Vorhandene Nginx-Konfiguration nutzt 'brotli', aber das Brotli-Modul fehlt – installiere libnginx-mod-http-brotli..."
+      apt-get install -y --no-install-recommends libnginx-mod-http-brotli >/dev/null 2>&1 || true
+
+      if ! test_out="$(nginx -t 2>&1)"; then
+        local bad_conf
+        bad_conf="$(echo "${test_out}" | sed -n 's/.* in \(\/etc\/nginx\/[^:]*\):.*/\1/p' | head -n 1)"
+        if [[ -n "${bad_conf}" && -f "${bad_conf}" ]]; then
+          log_warn "Brotli-Modul weiterhin nicht aktiv – deaktiviere fehlerhafte Altkonfiguration: ${bad_conf} -> ${bad_conf}.disabled"
+          mv "${bad_conf}" "${bad_conf}.disabled"
+        elif [[ -f /etc/nginx/conf.d/brotli.conf ]]; then
+          log_warn "Deaktiviere fehlerhafte Altkonfiguration: /etc/nginx/conf.d/brotli.conf -> /etc/nginx/conf.d/brotli.conf.disabled"
+          mv /etc/nginx/conf.d/brotli.conf /etc/nginx/conf.d/brotli.conf.disabled
+        fi
+        nginx -t
+      fi
+    else
+      echo "${test_out}" >&2
+      log_err "Nginx-Konfigurationstest fehlgeschlagen. Bitte prüfe die obige Fehlermeldung."
+      exit 1
+    fi
+  fi
+
+  systemctl enable nginx
+  systemctl reload-or-restart nginx
+}
+
 # --- SSL / HTTPS Reverse Proxy einrichten (Certbot+Nginx, Caddy oder eigenes Zertifikat) ---
 setup_ssl_reverse_proxy() {
   if [[ "${USE_SSL}" != "true" ]]; then
@@ -1022,10 +1053,7 @@ server {
 }
 EOF
     ln -sf "${nginx_avail}" "${nginx_enabled}"
-    rm -f /etc/nginx/sites-enabled/default
-    nginx -t
-    systemctl enable nginx
-    systemctl reload-or-restart nginx
+    validate_and_reload_nginx
 
     log_info "Fordere Let's-Encrypt SSL-Zertifikat für ${SSL_DOMAIN} an (E-Mail: ${SSL_EMAIL})..."
     if certbot --nginx --non-interactive --agree-tos --email "${SSL_EMAIL}" -d "${SSL_DOMAIN}" --redirect; then
@@ -1079,10 +1107,7 @@ server {
 }
 EOF
     ln -sf "${nginx_avail}" "${nginx_enabled}"
-    rm -f /etc/nginx/sites-enabled/default
-    nginx -t
-    systemctl enable nginx
-    systemctl reload-or-restart nginx
+    validate_and_reload_nginx
     log_ok "Nginx mit eigenem SSL-Zertifikat für https://${SSL_DOMAIN} eingerichtet."
   fi
 }
