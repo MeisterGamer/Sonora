@@ -1,0 +1,491 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'dominik.neumail@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.size() <= 1000 && (
+        url.size() == 0 || url.matches('^https?://.*$') || url.matches('^/src/assets/.*$')
+      );
+    }
+
+    // --- Entity Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'role', 'status',
+          'assignedDiscordTag', 'assignedTs3Uid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.role in ['admin', 'dj', 'moderator', 'user', 'listener']
+        && data.status in ['active', 'muted', 'banned']
+        && (!('assignedDiscordTag' in data) || (data.assignedDiscordTag is string && data.assignedDiscordTag.size() <= 64))
+        && (!('assignedTs3Uid' in data) || (data.assignedTs3Uid is string && data.assignedTs3Uid.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlaylist(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'ownerId', 'ownerName', 'visibility',
+          'platformScope', 'trackCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'ownerId', 'ownerName', 'visibility',
+          'platformScope', 'trackCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.visibility in ['shared', 'private']
+        && data.platformScope in ['both', 'discord', 'ts3']
+        && data.trackCount is number && data.trackCount >= 0 && data.trackCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaylistTrack(data) {
+      return data.keys().hasAll([
+          'id', 'playlistId', 'ownerId', 'visibility', 'title',
+          'url', 'sourcePlatform', 'durationSec', 'addedByUid', 'addedByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playlistId', 'ownerId', 'visibility', 'title', 'artist',
+          'url', 'sourcePlatform', 'durationSec', 'artworkUrl',
+          'addedByUid', 'addedByName', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.playlistId)
+        && isValidId(data.ownerId)
+        && data.visibility in ['shared', 'private']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('artist' in data) || (data.artist is string && data.artist.size() <= 120))
+        && isValidUrl(data.url) && data.url.size() >= 1
+        && data.sourcePlatform in [
+          'youtube', 'soundcloud', 'spotify', 'twitch', 'vimeo', 'bandcamp',
+          'tiktok', 'mixcloud', 'dailymotion', 'radio', 'direct', 'other'
+        ]
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+        && (!('artworkUrl' in data) || isValidUrl(data.artworkUrl))
+        && isValidId(data.addedByUid)
+        && data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBotConfig(data) {
+      return data.keys().hasAll([
+          'id', 'platform', 'botNickname', 'defaultVolume', 'maxQueueLength',
+          'voteSkipRatio', 'autoDisconnectMin', 'allowListenerRequests',
+          'enabled', 'allowedPlatforms', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'platform', 'botNickname', 'targetServerLabel', 'targetChannelLabel',
+          'defaultVolume', 'maxQueueLength', 'voteSkipRatio', 'autoDisconnectMin',
+          'allowListenerRequests', 'enabled', 'allowedPlatforms', 'setupCompleted',
+          'discordClientId', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() <= 32
+        && data.platform in ['discord', 'ts3', 'global']
+        && data.botNickname is string && data.botNickname.size() >= 1 && data.botNickname.size() <= 64
+        && (!('targetServerLabel' in data) || (data.targetServerLabel is string && data.targetServerLabel.size() <= 120))
+        && (!('targetChannelLabel' in data) || (data.targetChannelLabel is string && data.targetChannelLabel.size() <= 120))
+        && data.defaultVolume is number && data.defaultVolume >= 0 && data.defaultVolume <= 100
+        && data.maxQueueLength is number && data.maxQueueLength >= 1 && data.maxQueueLength <= 500
+        && data.voteSkipRatio is number && data.voteSkipRatio >= 0.1 && data.voteSkipRatio <= 1.0
+        && data.autoDisconnectMin is number && data.autoDisconnectMin >= 0 && data.autoDisconnectMin <= 120
+        && data.allowListenerRequests is bool
+        && data.enabled is bool
+        && data.allowedPlatforms is list
+        && data.allowedPlatforms.size() <= 15
+        && (data.allowedPlatforms.size() == 0 || data.allowedPlatforms[0] is string)
+        && (!('setupCompleted' in data) || data.setupCompleted is bool)
+        && (!('discordClientId' in data) || (data.discordClientId is string && data.discordClientId.size() <= 32 && data.discordClientId.matches('^[0-9]*$')))
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorName', 'actorRole', 'action', 'platform', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorName', 'actorRole', 'action', 'target', 'platform', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.actorRole in ['admin', 'dj', 'moderator', 'user', 'listener']
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && (!('target' in data) || (data.target is string && data.target.size() <= 200))
+        && data.platform in ['discord', 'ts3', 'both', 'system']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminSettingsSnapshot(data) {
+      return data.keys().hasAll([
+          'id', 'version', 'setupCompleted', 'platformMode',
+          'discord', 'ts3', 'media',
+          'managedServers', 'globalOwners', 'serverMemberships',
+          'botCommands', 'directoryRoles', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'version', 'setupCompleted', 'platformMode',
+          'discord', 'ts3', 'media',
+          'managedServers', 'globalOwners', 'serverMemberships',
+          'botCommands', 'directoryRoles', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() <= 32
+        && data.version is number && data.version >= 1 && data.version <= 100
+        && data.setupCompleted is bool
+        && data.platformMode in ['both', 'discord', 'ts3']
+        && data.discord is map && data.discord.keys().size() <= 15
+        && data.ts3 is map && data.ts3.keys().size() <= 15
+        && data.media is map && data.media.keys().size() <= 15
+        && data.managedServers is list && data.managedServers.size() <= 100
+        && (data.managedServers.size() == 0 || data.managedServers[0] is map)
+        && data.globalOwners is list && data.globalOwners.size() <= 50
+        && (data.globalOwners.size() == 0 || data.globalOwners[0] is map)
+        && data.serverMemberships is list && data.serverMemberships.size() <= 200
+        && (data.serverMemberships.size() == 0 || data.serverMemberships[0] is map)
+        && data.botCommands is list && data.botCommands.size() <= 200
+        && (data.botCommands.size() == 0 || data.botCommands[0] is map)
+        && data.directoryRoles is list && data.directoryRoles.size() <= 500
+        && (data.directoryRoles.size() == 0 || data.directoryRoles[0] is map)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection 1: /users/{userId} (Operational Profile, NO PII) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrapAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'active'
+        && (
+          incoming().role == 'listener'
+          || (isBootstrapAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin Role & Moderation Update
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'status', 'assignedDiscordTag', 'assignedTs3Uid', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Self Profile Update (Strictly forbidden from touching role or status)
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'assignedDiscordTag', 'assignedTs3Uid', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && !isOwner(userId);
+
+      // --- Collection 1b: /users/{userId}/private/{docId} (Strict PII Isolation) ---
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // --- Collection 2: /admins/{userId} ---
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isBootstrapAdmin() && isOwner(userId)));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId) && !isOwner(userId);
+    }
+
+    // --- Collection 3: /playlists/{playlistId} ---
+    match /playlists/{playlistId} {
+      allow get: if isSignedIn() && isValidId(playlistId) && (
+        existing().visibility == 'shared'
+        || existing().ownerId == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'shared'
+        || resource.data.ownerId == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(playlistId)
+        && isValidPlaylist(incoming())
+        && incoming().id == playlistId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(playlistId)
+        && isValidPlaylist(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner or Admin metadata update
+          (
+            (existing().ownerId == request.auth.uid || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'visibility', 'platformScope', 'trackCount', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Shared playlist trackCount sync when a collaborator adds/removes a track
+          (
+            existing().visibility == 'shared'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['trackCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(playlistId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // --- Collection 3b: /playlists/{playlistId}/tracks/{trackId} (Master Gate) ---
+      match /tracks/{trackId} {
+        allow get: if isSignedIn()
+          && isValidId(playlistId)
+          && isValidId(trackId)
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && (
+            get(/databases/$(database)/documents/playlists/$(playlistId)).data.visibility == 'shared'
+            || get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid
+            || isAdmin()
+          );
+
+        allow list: if isSignedIn() && (
+          resource.data.visibility == 'shared'
+          || resource.data.ownerId == request.auth.uid
+        );
+
+        allow create: if isVerifiedUser()
+          && isValidId(playlistId)
+          && isValidId(trackId)
+          && isValidPlaylistTrack(incoming())
+          && incoming().id == trackId
+          && incoming().playlistId == playlistId
+          && incoming().addedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && incoming().ownerId == get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId
+          && incoming().visibility == get(/databases/$(database)/documents/playlists/$(playlistId)).data.visibility
+          && (
+            get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid
+            || get(/databases/$(database)/documents/playlists/$(playlistId)).data.visibility == 'shared'
+            || isAdmin()
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(playlistId)
+          && isValidId(trackId)
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && (
+            existing().addedByUid == request.auth.uid
+            || get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid
+            || isAdmin()
+          );
+      }
+    }
+
+    // --- Collection 4: /botConfigs/{configId} (Non-Secret Operational Configs) ---
+    match /botConfigs/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isSignedIn() && resource.data.platform in ['discord', 'ts3', 'global'];
+
+      allow create: if isVerifiedUser()
+        && isValidId(configId)
+        && configId in ['discord', 'ts3', 'global']
+        && isValidBotConfig(incoming())
+        && incoming().id == configId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(configId)
+        && configId in ['discord', 'ts3', 'global']
+        && isValidBotConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().platform == existing().platform
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'botNickname', 'targetServerLabel', 'targetChannelLabel',
+          'defaultVolume', 'maxQueueLength', 'voteSkipRatio', 'autoDisconnectMin',
+          'allowListenerRequests', 'enabled', 'allowedPlatforms', 'setupCompleted',
+          'discordClientId', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection 5: /auditLogs/{logId} (Immutable Audit Trail) ---
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        existing().actorUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.actorUid == request.auth.uid || isBootstrapAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- Collection 6: /adminSettings/{docId} (Admin-Only Persistent Settings Backup) ---
+    match /adminSettings/{docId} {
+      allow get: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'workspace'
+        && isAdmin();
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'workspace'
+        && isValidAdminSettingsSnapshot(incoming())
+        && incoming().id == docId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'workspace'
+        && isValidAdminSettingsSnapshot(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version', 'setupCompleted', 'platformMode',
+          'discord', 'ts3', 'media',
+          'managedServers', 'globalOwners', 'serverMemberships',
+          'botCommands', 'directoryRoles', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SonoraDeck — Discord & TS3 Musik-Bot",
+  "description": "Webinterface für einen Discord- und TeamSpeak-3-Musik-Bot mit Rollen-Login, Live-Warteschlange und universeller Medien-Unterstützung für YouTube, SoundCloud, Spotify, Twitch, Bandcamp, Webradio und mehr.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

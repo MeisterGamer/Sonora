@@ -1,0 +1,444 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public operational member profile with role-based access permissions (PII isolated in private subcollection).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "dj", "moderator", "user", "listener"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "muted", "banned"]
+        },
+        "assignedDiscordTag": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "assignedTs3Uid": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII document for a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authoritative admin role lookup document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Persistent shared or private playlist for Discord and TS3 music playback.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["shared", "private"]
+        },
+        "platformScope": {
+          "type": "string",
+          "enum": ["both", "discord", "ts3"]
+        },
+        "trackCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "ownerId", "ownerName", "visibility", "platformScope", "trackCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistTrack": {
+      "title": "PlaylistTrack",
+      "description": "Track item stored in a playlist subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playlistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["shared", "private"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "sourcePlatform": {
+          "type": "string",
+          "enum": ["youtube", "soundcloud", "spotify", "twitch", "vimeo", "bandcamp", "tiktok", "mixcloud", "dailymotion", "radio", "direct", "other"]
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "playlistId", "ownerId", "visibility", "title", "url", "sourcePlatform", "durationSec", "addedByUid", "addedByName", "createdAt"]
+    },
+    "BotConfig": {
+      "title": "BotConfig",
+      "description": "Non-secret operational configuration for Discord, TeamSpeak 3, and global playback rules.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["discord", "ts3", "global"]
+        },
+        "botNickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "targetServerLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "targetChannelLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "defaultVolume": {
+          "type": "number"
+        },
+        "maxQueueLength": {
+          "type": "number"
+        },
+        "voteSkipRatio": {
+          "type": "number"
+        },
+        "autoDisconnectMin": {
+          "type": "number"
+        },
+        "allowListenerRequests": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowedPlatforms": {
+          "type": "array"
+        },
+        "setupCompleted": {
+          "type": "boolean"
+        },
+        "discordClientId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[0-9]*$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "platform", "botNickname", "defaultVolume", "maxQueueLength", "voteSkipRatio", "autoDisconnectMin", "allowListenerRequests", "enabled", "allowedPlatforms", "updatedByUid", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable role and music bot audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "dj", "moderator", "user", "listener"]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["discord", "ts3", "both", "system"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "platform", "createdAt"]
+    },
+    "AdminSettingsSnapshot": {
+      "title": "AdminSettingsSnapshot",
+      "description": "Admin-only persistent cloud backup of non-secret SonoraDeck operational settings, servers, commands, owners, teams, and user roles.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "number"
+        },
+        "setupCompleted": {
+          "type": "boolean"
+        },
+        "platformMode": {
+          "type": "string",
+          "enum": ["both", "discord", "ts3"]
+        },
+        "discord": {
+          "type": "object"
+        },
+        "ts3": {
+          "type": "object"
+        },
+        "media": {
+          "type": "object"
+        },
+        "managedServers": {
+          "type": "array"
+        },
+        "globalOwners": {
+          "type": "array"
+        },
+        "serverMemberships": {
+          "type": "array"
+        },
+        "botCommands": {
+          "type": "array"
+        },
+        "directoryRoles": {
+          "type": "array"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "setupCompleted",
+        "platformMode",
+        "discord",
+        "ts3",
+        "media",
+        "managedServers",
+        "globalOwners",
+        "serverMemberships",
+        "botCommands",
+        "directoryRoles",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operational user role profile without PII."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated user PII (email) accessible only to owner or admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authoritative admin privilege records."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Shared and private music playlists."
+    },
+    "/playlists/{playlistId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrack" },
+      "description": "Tracks belonging to a playlist."
+    },
+    "/botConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/BotConfig" },
+      "description": "Non-secret Discord, TS3, and global bot operational configuration."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable action audit trail for bot and role operations."
+    },
+    "/adminSettings/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSettingsSnapshot" },
+      "description": "Admin-only cloud backup of non-secret operational settings so container restarts never wipe configuration."
+    }
+  }
+}
