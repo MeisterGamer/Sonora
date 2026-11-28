@@ -952,33 +952,41 @@ EOF
   log_ok "Täglicher Backup-Timer '${SERVICE_NAME}-backup.timer' aktiviert (04:00 Uhr, 14 Tage Aufbewahrung)."
 }
 
-# --- Nginx Konfiguration prüfen & bekannte Altkonfigurations-Fehler (z. B. fehlendes Brotli-Modul) automatisch beheben ---
+# --- Nginx Konfiguration prüfen & bekannte Altkonfigurations-Fehler (z. B. brotli.conf / ssl.conf) automatisch beheben ---
 validate_and_reload_nginx() {
   local test_out=""
-  if ! test_out="$(nginx -t 2>&1)"; then
-    if echo "${test_out}" | grep -qi 'unknown directive "brotli"'; then
-      log_warn "Vorhandene Nginx-Konfiguration nutzt 'brotli', aber das Brotli-Modul fehlt – installiere libnginx-mod-http-brotli..."
-      apt-get install -y --no-install-recommends libnginx-mod-http-brotli >/dev/null 2>&1 || true
+  local attempt=0
+  local tried_brotli_pkg="false"
 
-      if ! test_out="$(nginx -t 2>&1)"; then
-        local bad_conf
-        bad_conf="$(echo "${test_out}" | sed -n 's/.* in \(\/etc\/nginx\/[^:]*\):.*/\1/p' | head -n 1)"
-        if [[ -n "${bad_conf}" && -f "${bad_conf}" ]]; then
-          log_warn "Brotli-Modul weiterhin nicht aktiv – deaktiviere fehlerhafte Altkonfiguration: ${bad_conf} -> ${bad_conf}.disabled"
-          mv "${bad_conf}" "${bad_conf}.disabled"
-        elif [[ -f /etc/nginx/conf.d/brotli.conf ]]; then
-          log_warn "Deaktiviere fehlerhafte Altkonfiguration: /etc/nginx/conf.d/brotli.conf -> /etc/nginx/conf.d/brotli.conf.disabled"
-          mv /etc/nginx/conf.d/brotli.conf /etc/nginx/conf.d/brotli.conf.disabled
-        fi
-        nginx -t
-      fi
-    else
-      echo "${test_out}" >&2
-      log_err "Nginx-Konfigurationstest fehlgeschlagen. Bitte prüfe die obige Fehlermeldung."
-      exit 1
+  while (( attempt < 5 )); do
+    attempt=$((attempt + 1))
+    if test_out="$(nginx -t 2>&1)"; then
+      systemctl enable nginx
+      systemctl reload-or-restart nginx
+      return 0
     fi
-  fi
 
+    if echo "${test_out}" | grep -qi 'unknown directive "brotli"' && [[ "${tried_brotli_pkg}" == "false" ]]; then
+      tried_brotli_pkg="true"
+      log_warn "Vorhandene Nginx-Konfiguration nutzt 'brotli', aber das Modul fehlt – installiere libnginx-mod-http-brotli..."
+      apt-get install -y --no-install-recommends libnginx-mod-http-brotli >/dev/null 2>&1 || true
+      continue
+    fi
+
+    local bad_conf
+    bad_conf="$(echo "${test_out}" | sed -n 's/.* in \(\/etc\/nginx\/conf\.d\/[^:]*\.conf\):.*/\1/p' | head -n 1)"
+    if [[ -n "${bad_conf}" && -f "${bad_conf}" ]]; then
+      log_warn "Fehlerhafte/doppelte Nginx-Altkonfiguration erkannt (${bad_conf}) – deaktiviere als ${bad_conf}.disabled..."
+      mv "${bad_conf}" "${bad_conf}.disabled"
+      continue
+    fi
+
+    echo "${test_out}" >&2
+    log_err "Nginx-Konfigurationstest fehlgeschlagen. Bitte prüfe die obige Fehlermeldung."
+    exit 1
+  done
+
+  nginx -t
   systemctl enable nginx
   systemctl reload-or-restart nginx
 }
