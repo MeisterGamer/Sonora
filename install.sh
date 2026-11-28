@@ -29,11 +29,12 @@ GIT_REPO=""
 
 # SSL-Konfiguration
 USE_SSL="false"
-SSL_MODE="certbot"         # certbot | caddy | custom
+SSL_MODE="certbot"         # certbot | caddy | custom | plesk
 SSL_DOMAIN=""
 SSL_EMAIL=""
 SSL_CERT_PATH=""
 SSL_KEY_PATH=""
+PLESK_AUTO_CONFIGURED="false"
 
 # Optionale Datenbank- & API-Konfiguration (für .env)
 SQLITE_ENC_KEY_INPUT=""
@@ -362,12 +363,15 @@ run_interactive_wizard() {
       esac
     done
 
-    if [[ "${SSL_MODE}" == "certbot" || "${SSL_MODE}" == "caddy" ]]; then
+    if [[ "${SSL_MODE}" == "certbot" || "${SSL_MODE}" == "caddy" || "${SSL_MODE}" == "plesk" ]]; then
       while true; do
         SSL_EMAIL="$(prompt_text "E-Mail-Adresse für Let's Encrypt (Zertifikats-Benachrichtigungen)" "${SSL_EMAIL}")"
         if is_valid_email "${SSL_EMAIL}"; then break; fi
         log_warn "Bitte eine gültige E-Mail-Adresse eingeben (z. B. admin@meinedomain.de)."
       done
+      if [[ "${SSL_MODE}" == "plesk" ]]; then
+        log_ok "Plesk-Modus gewählt: Reverse Proxy (Apache/Nginx) & Let's Encrypt werden vollautomatisch über Plesk eingerichtet."
+      fi
     elif [[ "${SSL_MODE}" == "custom" ]]; then
       while true; do
         SSL_CERT_PATH="$(prompt_text "Pfad zur SSL-Zertifikatsdatei (fullchain.pem)" "${SSL_CERT_PATH:-/etc/ssl/certs/sonoradeck-fullchain.pem}")"
@@ -379,8 +383,6 @@ run_interactive_wizard() {
         if is_safe_path "${SSL_KEY_PATH}" && [[ -f "${SSL_KEY_PATH}" ]]; then break; fi
         log_warn "Datei '${SSL_KEY_PATH}' nicht gefunden. Bitte vorhandenen Pfad angeben."
       done
-    else
-      log_ok "Plesk-Modus gewählt: Nginx/Certbot werden nicht verändert; die fertige Plesk-Proxy-Konfiguration wird am Ende angezeigt."
     fi
 
     APP_URL="https://${SSL_DOMAIN}"
@@ -1048,12 +1050,106 @@ setup_ssl_reverse_proxy() {
   fi
 
   if [[ "${SSL_MODE}" == "plesk" ]]; then
-    log_info "Plesk-Modus aktiv: Plesk bleibt vollständig unberührt (kein Standalone-Nginx/Certbot)."
-    # Eventuelle Reste eines vorherigen Nginx-Versuchs sauber entfernen & Plesk-Dateien wiederherstellen
+    log_info "Plesk-Modus aktiv: Richte Reverse Proxy & Let's Encrypt vollautomatisch über Plesk ein..."
+    # Eventuelle Reste eines vorherigen Standalone-Nginx-Versuchs sauber entfernen & Plesk-Dateien wiederherstellen
     rm -f "/etc/nginx/sites-enabled/${SERVICE_NAME}.conf" "/etc/nginx/sites-available/${SERVICE_NAME}.conf"
     [[ -f /etc/nginx/conf.d/brotli.conf.disabled && ! -f /etc/nginx/conf.d/brotli.conf ]] && mv /etc/nginx/conf.d/brotli.conf.disabled /etc/nginx/conf.d/brotli.conf
     [[ -f /etc/nginx/conf.d/ssl.conf.disabled && ! -f /etc/nginx/conf.d/ssl.conf ]] && mv /etc/nginx/conf.d/ssl.conf.disabled /etc/nginx/conf.d/ssl.conf
-    log_ok "Plesk-Konfiguration bleibt geschützt. SonoraDeck lauscht lokal auf 127.0.0.1:${PORT}."
+
+    local plesk_conf_dir="/var/www/vhosts/system/${SSL_DOMAIN}/conf"
+    if [[ ! -d "${plesk_conf_dir}" ]]; then
+      log_warn "Domain '${SSL_DOMAIN}' wurde noch nicht in Plesk gefunden (${plesk_conf_dir} fehlt)."
+      log_warn "Bitte lege '${SSL_DOMAIN}' einmalig im Plesk-Panel an und starte 'sudo ./install.sh' erneut – dann wird alles automatisch gesetzt."
+      return 0
+    fi
+
+    # Prüfen, ob Plesk aktuell im Nginx-Proxy-Modus oder direkt mit Apache2 läuft
+    local plesk_nginx_enabled="false"
+    if command -v plesk >/dev/null 2>&1 && plesk sbin nginxmng -s 2>/dev/null | grep -qi "Enabled"; then
+      if systemctl is-active --quiet nginx 2>/dev/null; then
+        plesk_nginx_enabled="true"
+      fi
+    fi
+
+    if [[ "${plesk_nginx_enabled}" == "true" ]]; then
+      log_info "Plesk Nginx-Proxy aktiv – schreibe ${plesk_conf_dir}/vhost_nginx.conf..."
+      cat > "${plesk_conf_dir}/vhost_nginx.conf" <<EOF
+# Automatisch von SonoraDeck install.sh erzeugt
+client_max_body_size 256M;
+
+location ^~ /.well-known/acme-challenge/ {
+    default_type "text/plain";
+}
+
+location / {
+    proxy_pass http://127.0.0.1:${PORT};
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+}
+EOF
+      chmod 0644 "${plesk_conf_dir}/vhost_nginx.conf"
+    else
+      log_info "Plesk Apache2 aktiv – aktiviere Apache Proxy/WebSocket-Module & schreibe vhost.conf + vhost_ssl.conf..."
+      if command -v a2enmod >/dev/null 2>&1; then
+        a2enmod proxy proxy_http proxy_wstunnel rewrite headers >/dev/null 2>&1 || true
+      fi
+
+      local apache_proxy_rules
+      apache_proxy_rules=$(cat <<EOF
+# Automatisch von SonoraDeck install.sh erzeugt
+ProxyPass /.well-known/acme-challenge/ !
+ProxyPreserveHost On
+ProxyRequests Off
+RewriteEngine On
+RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+RewriteCond %{HTTP:Upgrade} =websocket [NC]
+RewriteRule ^/(.*)$ ws://127.0.0.1:${PORT}/\$1 [P,L]
+ProxyPass / http://127.0.0.1:${PORT}/ flushpackets=on
+ProxyPassReverse / http://127.0.0.1:${PORT}/
+EOF
+)
+      printf '%s\n' "${apache_proxy_rules}" > "${plesk_conf_dir}/vhost.conf"
+      printf '%s\n' "${apache_proxy_rules}" > "${plesk_conf_dir}/vhost_ssl.conf"
+      chmod 0644 "${plesk_conf_dir}/vhost.conf" "${plesk_conf_dir}/vhost_ssl.conf"
+    fi
+
+    # Plesk-VHost neu erzeugen & Apache2/Nginx sauber neu laden
+    if command -v plesk >/dev/null 2>&1; then
+      log_info "Übernehme Konfiguration in Plesk (httpdmng --reconfigure-domain ${SSL_DOMAIN})..."
+      if plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}"; then
+        log_ok "Plesk Reverse Proxy für ${SSL_DOMAIN} -> 127.0.0.1:${PORT} erfolgreich aktiviert!"
+      else
+        log_warn "plesk sbin httpdmng meldete eine Warnung – prüfe ggf. 'plesk repair web ${SSL_DOMAIN} -y'."
+      fi
+
+      # Let's Encrypt SSL-Zertifikat automatisch über Plesk anfordern & HTTPS-Weiterleitung aktivieren
+      if [[ -n "${SSL_EMAIL}" ]]; then
+        log_info "Fordere Let's-Encrypt SSL-Zertifikat über Plesk für ${SSL_DOMAIN} an..."
+        if plesk ext letsencrypt -d "${SSL_DOMAIN}" -m "${SSL_EMAIL}" >/dev/null 2>&1; then
+          log_ok "Plesk Let's-Encrypt Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
+        elif plesk ext sslit --certificate -issue -domain "${SSL_DOMAIN}" -registrationEmail "${SSL_EMAIL}" >/dev/null 2>&1; then
+          log_ok "Plesk SSL It! Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
+        else
+          log_warn "Plesk Let's Encrypt konnte nicht automatisch ausgestellt werden (evtl. bereits aktiv oder DNS noch nicht fertig)."
+        fi
+      fi
+
+      # SSL & dauerhafte HTTPS-Weiterleitung in Plesk aktivieren
+      plesk bin site -u "${SSL_DOMAIN}" -ssl true -ssl-redirect true >/dev/null 2>&1 || true
+      plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}" >/dev/null 2>&1 || true
+      PLESK_AUTO_CONFIGURED="true"
+      log_ok "Plesk SSL & Reverse Proxy für https://${SSL_DOMAIN} sind komplett fertig eingerichtet!"
+    else
+      log_warn "plesk CLI nicht im PATH gefunden – bitte 'plesk sbin httpdmng --reconfigure-domain ${SSL_DOMAIN}' ausführen."
+    fi
     return 0
   fi
 
@@ -1259,22 +1355,14 @@ print_summary() {
   echo -e "    Stoppen:           ${BLUE}systemctl stop ${SERVICE_NAME}${NC}"
   if [[ "${SSL_MODE}" == "plesk" ]]; then
     echo ""
-    echo -e "  ${CYAN}${BOLD}Plesk Einrichtung (Plesk bleibt 100% unverändert):${NC}"
-    echo -e "    1. In Plesk die Domain ${BOLD}${SSL_DOMAIN}${NC} öffnen -> ${BOLD}SSL/TLS-Zertifikate -> Let's Encrypt${NC} aktivieren."
-    echo -e "    2. Unter ${BOLD}Hosting & DNS -> Apache & nginx -> Zusätzliche HTTPS-Anweisungen (Apache)${NC} einfügen:"
-    echo -e "${YELLOW}"
-    cat <<PLESK_APACHE_EOF
-    ProxyPreserveHost On
-    ProxyRequests Off
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule /(.*) ws://127.0.0.1:${PORT}/\$1 [P,L]
-    ProxyPass / http://127.0.0.1:${PORT}/ flushpackets=on
-    ProxyPassReverse / http://127.0.0.1:${PORT}/
-PLESK_APACHE_EOF
-    echo -e "${NC}"
-    echo -e "    (Falls in Plesk der nginx-Proxy-Modus aktiv ist, stattdessen in ${BOLD}Zusätzliche nginx-Anweisungen${NC}:"
-    echo -e "     ${BLUE}location / { proxy_pass http://127.0.0.1:${PORT}; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection \"upgrade\"; proxy_set_header Host \$host; proxy_buffering off; }${NC})"
+    if [[ "${PLESK_AUTO_CONFIGURED}" == "true" ]]; then
+      echo -e "  ${GREEN}${BOLD}Plesk Einrichtung: Automatisch abgeschlossen!${NC}"
+      echo -e "    Reverse Proxy (127.0.0.1:${PORT}), WebSockets & Let's Encrypt wurden direkt in Plesk für ${BOLD}${SSL_DOMAIN}${NC} aktiviert."
+    else
+      echo -e "  ${CYAN}${BOLD}Plesk Hinweis:${NC}"
+      echo -e "    Lege die Domain ${BOLD}${SSL_DOMAIN}${NC} einmalig in Plesk an und führe dann erneut ${BLUE}sudo ./install.sh${NC} aus,"
+      echo -e "    damit Reverse Proxy & Let's Encrypt vollautomatisch eingetragen werden."
+    fi
   fi
   echo ""
   echo -e "  ${YELLOW}Wichtig für Updates & Backups:${NC}"
