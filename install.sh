@@ -455,7 +455,7 @@ run_interactive_wizard() {
     if [[ -n "${DISCORD_CLIENT_ID_INPUT}" ]]; then
       DISCORD_CLIENT_SECRET_INPUT="$(prompt_secret "Discord OAuth Client Secret")"
       log_info "Trage im Discord Developer Portal folgende Redirect-URL ein:"
-      echo -e "         ${CYAN}${APP_URL}/api/auth/discord/callback${NC}"
+      echo -e "         ${CYAN}${APP_URL}/auth/discord/callback${NC}"
     fi
     SPOTIFY_CLIENT_ID_INPUT="$(prompt_text "Spotify Client ID (Enter zum Überspringen)" "")"
     if [[ -n "${SPOTIFY_CLIENT_ID_INPUT}" ]]; then
@@ -1050,27 +1050,61 @@ setup_ssl_reverse_proxy() {
   fi
 
   if [[ "${SSL_MODE}" == "plesk" ]]; then
-    log_info "Plesk-Modus aktiv: Richte Reverse Proxy & Let's Encrypt vollautomatisch über Plesk ein..."
+    log_info "Plesk-Modus aktiv: Richte Domain, Reverse Proxy & Let's Encrypt vollautomatisch in Plesk ein..."
     # Eventuelle Reste eines vorherigen Standalone-Nginx-Versuchs sauber entfernen & Plesk-Dateien wiederherstellen
     rm -f "/etc/nginx/sites-enabled/${SERVICE_NAME}.conf" "/etc/nginx/sites-available/${SERVICE_NAME}.conf"
     [[ -f /etc/nginx/conf.d/brotli.conf.disabled && ! -f /etc/nginx/conf.d/brotli.conf ]] && mv /etc/nginx/conf.d/brotli.conf.disabled /etc/nginx/conf.d/brotli.conf
     [[ -f /etc/nginx/conf.d/ssl.conf.disabled && ! -f /etc/nginx/conf.d/ssl.conf ]] && mv /etc/nginx/conf.d/ssl.conf.disabled /etc/nginx/conf.d/ssl.conf
 
-    local plesk_conf_dir="/var/www/vhosts/system/${SSL_DOMAIN}/conf"
-    if [[ ! -d "${plesk_conf_dir}" ]]; then
-      log_warn "Domain '${SSL_DOMAIN}' wurde noch nicht in Plesk gefunden (${plesk_conf_dir} fehlt)."
-      log_warn "Bitte lege '${SSL_DOMAIN}' einmalig im Plesk-Panel an und starte 'sudo ./install.sh' erneut – dann wird alles automatisch gesetzt."
-      return 0
+    if ! command -v plesk >/dev/null 2>&1; then
+      log_err "Plesk CLI ('plesk') wurde nicht im PATH gefunden."
+      exit 1
     fi
 
-    # Prüfen, ob Plesk aktuell im Nginx-Proxy-Modus oder direkt mit Apache2 läuft
+    local plesk_conf_dir="/var/www/vhosts/system/${SSL_DOMAIN}/conf"
+
+    # 1. Domain oder Subdomain automatisch in Plesk anlegen, falls noch nicht vorhanden
+    if [[ ! -d "${plesk_conf_dir}" ]]; then
+      log_info "Domain '${SSL_DOMAIN}' existiert noch nicht in Plesk – lege sie automatisch an..."
+      local sub_prefix="${SSL_DOMAIN%%.*}"
+      local parent_domain="${SSL_DOMAIN#*.}"
+
+      if [[ "${parent_domain}" == *.* ]] && plesk bin domain --info "${parent_domain}" >/dev/null 2>&1; then
+        log_info "Übergeordnete Domain '${parent_domain}' in Plesk gefunden – erstelle Subdomain '${SSL_DOMAIN}'..."
+        plesk bin subdomain --create "${sub_prefix}" -domain "${parent_domain}" -www-root "/${SSL_DOMAIN}" -ssl true
+      else
+        log_info "Erstelle neues Plesk-Abonnement / neue Domain '${SSL_DOMAIN}'..."
+        local plesk_ip
+        plesk_ip="$(plesk bin ipmanage --ip_list 2>/dev/null | awk 'NR>1 {gsub(/\/.*/, "", $2); if ($2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $2; exit }}')"
+        [[ -z "${plesk_ip}" ]] && plesk_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        local plesk_login="sd$(echo "${SSL_DOMAIN}" | tr -cd 'a-z0-9' | head -c 10)"
+        local plesk_pass
+        plesk_pass="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 14)Aa1!"
+
+        if ! plesk bin subscription --create "${SSL_DOMAIN}" -owner admin -service-plan "Default Domain" -ip "${plesk_ip}" -login "${plesk_login}" -passwd "${plesk_pass}" 2>/dev/null; then
+          plesk bin subscription --create "${SSL_DOMAIN}" -owner admin -ip "${plesk_ip}" -login "${plesk_login}" -passwd "${plesk_pass}"
+        fi
+      fi
+      log_ok "Domain '${SSL_DOMAIN}' erfolgreich in Plesk angelegt."
+    else
+      log_ok "Domain '${SSL_DOMAIN}' ist bereits in Plesk vorhanden."
+    fi
+
+    # Sicherstellen, dass das conf-Verzeichnis existiert
+    if [[ ! -d "${plesk_conf_dir}" ]]; then
+      plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}" >/dev/null 2>&1 || true
+      mkdir -p "${plesk_conf_dir}"
+    fi
+
+    # 2. Prüfen, ob Plesk aktuell im Nginx-Proxy-Modus oder direkt mit Apache2 läuft
     local plesk_nginx_enabled="false"
-    if command -v plesk >/dev/null 2>&1 && plesk sbin nginxmng -s 2>/dev/null | grep -qi "Enabled"; then
+    if plesk sbin nginxmng -s 2>/dev/null | grep -qi "Enabled"; then
       if systemctl is-active --quiet nginx 2>/dev/null; then
         plesk_nginx_enabled="true"
       fi
     fi
 
+    # 3. Proxy- & WebSocket-Regeln direkt in die Plesk-VHost-Konfiguration schreiben
     if [[ "${plesk_nginx_enabled}" == "true" ]]; then
       log_info "Plesk Nginx-Proxy aktiv – schreibe ${plesk_conf_dir}/vhost_nginx.conf..."
       cat > "${plesk_conf_dir}/vhost_nginx.conf" <<EOF
@@ -1119,37 +1153,42 @@ EOF
       printf '%s\n' "${apache_proxy_rules}" > "${plesk_conf_dir}/vhost.conf"
       printf '%s\n' "${apache_proxy_rules}" > "${plesk_conf_dir}/vhost_ssl.conf"
       chmod 0644 "${plesk_conf_dir}/vhost.conf" "${plesk_conf_dir}/vhost_ssl.conf"
+
+      # Apache2 einmal sauber neu laden/starten, damit neu aktivierte proxy_wstunnel/proxy_http Module aktiv sind
+      systemctl restart apache2 >/dev/null 2>&1 || systemctl reload apache2 >/dev/null 2>&1 || true
     fi
 
-    # Plesk-VHost neu erzeugen & Apache2/Nginx sauber neu laden
-    if command -v plesk >/dev/null 2>&1; then
-      log_info "Übernehme Konfiguration in Plesk (httpdmng --reconfigure-domain ${SSL_DOMAIN})..."
-      if plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}"; then
-        log_ok "Plesk Reverse Proxy für ${SSL_DOMAIN} -> 127.0.0.1:${PORT} erfolgreich aktiviert!"
+    # 4. Plesk-VHost neu generieren (bindet vhost.conf & vhost_ssl.conf ein)
+    log_info "Übernehme Konfiguration in Plesk (httpdmng --reconfigure-domain ${SSL_DOMAIN})..."
+    plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}" || plesk repair web "${SSL_DOMAIN}" -y || true
+
+    # 5. Let's-Encrypt SSL-Zertifikat automatisch über Plesk anfordern
+    if [[ -n "${SSL_EMAIL}" ]]; then
+      log_info "Fordere Let's-Encrypt SSL-Zertifikat über Plesk für ${SSL_DOMAIN} an..."
+      if plesk ext letsencrypt -d "${SSL_DOMAIN}" -m "${SSL_EMAIL}"; then
+        log_ok "Plesk Let's-Encrypt Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
+      elif plesk ext sslit --certificate -issue -domain "${SSL_DOMAIN}" -registrationEmail "${SSL_EMAIL}"; then
+        log_ok "Plesk SSL It! Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
       else
-        log_warn "plesk sbin httpdmng meldete eine Warnung – prüfe ggf. 'plesk repair web ${SSL_DOMAIN} -y'."
+        log_warn "Plesk Let's Encrypt meldete eine Warnung (evtl. Zertifikat bereits aktiv oder DNS-Check fehlgeschlagen)."
       fi
-
-      # Let's Encrypt SSL-Zertifikat automatisch über Plesk anfordern & HTTPS-Weiterleitung aktivieren
-      if [[ -n "${SSL_EMAIL}" ]]; then
-        log_info "Fordere Let's-Encrypt SSL-Zertifikat über Plesk für ${SSL_DOMAIN} an..."
-        if plesk ext letsencrypt -d "${SSL_DOMAIN}" -m "${SSL_EMAIL}" >/dev/null 2>&1; then
-          log_ok "Plesk Let's-Encrypt Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
-        elif plesk ext sslit --certificate -issue -domain "${SSL_DOMAIN}" -registrationEmail "${SSL_EMAIL}" >/dev/null 2>&1; then
-          log_ok "Plesk SSL It! Zertifikat für https://${SSL_DOMAIN} erfolgreich ausgestellt!"
-        else
-          log_warn "Plesk Let's Encrypt konnte nicht automatisch ausgestellt werden (evtl. bereits aktiv oder DNS noch nicht fertig)."
-        fi
-      fi
-
-      # SSL & dauerhafte HTTPS-Weiterleitung in Plesk aktivieren
-      plesk bin site -u "${SSL_DOMAIN}" -ssl true -ssl-redirect true >/dev/null 2>&1 || true
-      plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}" >/dev/null 2>&1 || true
-      PLESK_AUTO_CONFIGURED="true"
-      log_ok "Plesk SSL & Reverse Proxy für https://${SSL_DOMAIN} sind komplett fertig eingerichtet!"
-    else
-      log_warn "plesk CLI nicht im PATH gefunden – bitte 'plesk sbin httpdmng --reconfigure-domain ${SSL_DOMAIN}' ausführen."
     fi
+
+    # 6. SSL & dauerhafte HTTPS-Weiterleitung aktivieren + VHost final neu laden
+    plesk bin site --update "${SSL_DOMAIN}" -ssl true -ssl-redirect true >/dev/null 2>&1 || true
+    plesk sbin httpdmng --reconfigure-domain "${SSL_DOMAIN}" >/dev/null 2>&1 || true
+    systemctl reload apache2 >/dev/null 2>&1 || true
+    [[ "${plesk_nginx_enabled}" == "true" ]] && systemctl reload nginx >/dev/null 2>&1 || true
+
+    # 7. Direkt testen, ob https://${SSL_DOMAIN}/api/health SonoraDeck ausliefert!
+    if curl -sk --max-time 8 "https://${SSL_DOMAIN}/api/health" 2>/dev/null | grep -q '"sqliteReady"'; then
+      log_ok "Live-Prüfung bestanden: https://${SSL_DOMAIN} liefert SonoraDeck erfolgreich über HTTPS aus!"
+    else
+      log_warn "Plesk wurde konfiguriert, aber https://${SSL_DOMAIN}/api/health antwortete noch nicht direkt mit SonoraDeck."
+      log_warn "Prüfe kurz mit: curl -sk https://${SSL_DOMAIN}/api/health"
+    fi
+
+    PLESK_AUTO_CONFIGURED="true"
     return 0
   fi
 
@@ -1335,7 +1374,7 @@ print_summary() {
   echo -e "${GREEN}${BOLD}  SonoraDeck Installation auf Debian 13 erfolgreich abgeschlossen!${NC}"
   echo -e "${GREEN}${BOLD}======================================================================${NC}"
   echo -e "  ${BOLD}Webinterface:${NC}      ${display_url}"
-  echo -e "  ${BOLD}Discord Callback:${NC}  ${display_url}/api/auth/discord/callback"
+  echo -e "  ${BOLD}Discord Callback:${NC}  ${display_url}/auth/discord/callback"
   echo -e "  ${BOLD}Health-Check:${NC}      http://127.0.0.1:${PORT}/api/health"
   echo -e "  ${BOLD}Install-Ordner:${NC}    ${INSTALL_DIR}"
   echo -e "  ${BOLD}SQLite Datenbank:${NC}  ${DATA_DIR}/sonoradeck.sqlite"

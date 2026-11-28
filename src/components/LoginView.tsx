@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, Copy, LogIn, Radio, ShieldCheck, Sliders, Users } from 'lucide-react';
+import { ArrowRight, Check, Copy, ExternalLink, LogIn, Radio, ShieldCheck, Sliders, Users } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { useAuth } from '../context/AuthContext';
 import { STUDIO_ASSETS } from '../lib/mediaPlatforms';
 import { ROLE_MATRIX, type UserRole } from '../types';
@@ -44,6 +45,14 @@ export function LoginView() {
     redirectUri: string;
   } | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomainError = Boolean(authError && authError.includes('auth/unauthorized-domain'));
+  const isDiscordAuthError = Boolean(authError && /discord/i.test(authError));
+  const firebaseAuthSettingsUrl = firebaseConfig?.projectId
+    ? `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`
+    : 'https://console.firebase.google.com/';
 
   useEffect(() => {
     let active = true;
@@ -71,6 +80,17 @@ export function LoginView() {
       await navigator.clipboard.writeText(discordStatus.redirectUri);
       setCopiedUri(true);
       window.setTimeout(() => setCopiedUri(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyDomain = async () => {
+    if (!currentHostname) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
     } catch {
       // ignore
     }
@@ -167,11 +187,42 @@ export function LoginView() {
                 )}
 
                 {authError && (
-                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 space-y-2">
-                    <p className="text-xs text-red-600 dark:text-red-400 leading-relaxed">
-                      {authError}
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 space-y-2.5">
+                    <p className="text-xs text-red-600 dark:text-red-400 leading-relaxed font-medium">
+                      {isUnauthorizedDomainError
+                        ? `Google-Login blockiert: Die Domain „${currentHostname}“ muss einmalig in Firebase als autorisierte Domain freigegeben werden.`
+                        : authError}
                     </p>
-                    {discordStatus && !discordStatus.configured && discordStatus.redirectUri && (
+                    {isUnauthorizedDomainError && (
+                      <div className="space-y-2 pt-0.5 text-[11px] text-stone-700 dark:text-stone-300">
+                        <p className="leading-relaxed">
+                          Öffne in der Firebase Console <strong>Authentication → Einstellungen → Autorisierte Domains</strong> und füge diese Domain hinzu:
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 font-mono bg-black/15 dark:bg-black/35 px-2 py-1 rounded truncate">
+                            {currentHostname}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyDomain()}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 dark:border-white/15 font-medium hover:bg-white/10 cursor-pointer shrink-0"
+                          >
+                            {copiedDomain ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedDomain ? 'Kopiert' : 'Domain kopieren'}</span>
+                          </button>
+                        </div>
+                        <a
+                          href={firebaseAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-400 hover:underline font-medium"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Firebase Authentication-Einstellungen öffnen</span>
+                        </a>
+                      </div>
+                    )}
+                    {isDiscordAuthError && discordStatus && !discordStatus.configured && discordStatus.redirectUri && (
                       <div className="flex items-center gap-2 pt-1">
                         <code className="flex-1 text-[11px] font-mono bg-black/15 dark:bg-black/35 px-2 py-1 rounded truncate text-stone-700 dark:text-stone-200">
                           {discordStatus.redirectUri}

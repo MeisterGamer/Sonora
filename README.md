@@ -186,9 +186,11 @@ SQLITE_ENCRYPTION_KEY=""
    - Aktiviere bei Bedarf unter **Privileged Gateway Intents** das **Server Members Intent**.
 3. Für **Anmeldung mit Discord (OAuth2)**:
    - Kopiere unter **OAuth2** die **Client ID** und das **Client Secret**.
-   - Trage unter **Redirects** deine Callback-URL ein: `<APP_URL>/api/auth/discord/callback` (z. B. `https://musik.meinedomain.de/api/auth/discord/callback`).
-4. Öffne im Webinterface **Einrichtung**, füge Token sowie optional Discord OAuth Client ID/Secret ein und speichere. Der Bot verbindet sich sofort mit Discord.
-5. Über **Discord & TS3 → Öffentlicher Bot-Einladungslink** kannst du den Bot auf beliebig viele Server einladen – Server-Profil, Slash-Commands und Server-Inhaber werden beim Beitritt automatisch angelegt.
+   - Trage unter **Redirects** deine Callback-URL ein: `<APP_URL>/auth/discord/callback` (z. B. `https://sonora.skybyte-development.de/auth/discord/callback`).
+4. Für **Anmeldung mit Google (Firebase)** auf einer eigenen Domain:
+   - Öffne in der Firebase Console **Authentication → Einstellungen → Autorisierte Domains** und füge deine Domain (z. B. `sonora.skybyte-development.de`) einmalig hinzu – sonst meldet Google-Login `auth/unauthorized-domain`.
+5. Öffne im Webinterface **Einrichtung**, füge Token sowie optional Discord OAuth Client ID/Secret ein und speichere. Der Bot verbindet sich sofort mit Discord.
+6. Über **Discord & TS3 → Öffentlicher Bot-Einladungslink** kannst du den Bot auf beliebig viele Server einladen – Server-Profil, Slash-Commands und Server-Inhaber werden beim Beitritt automatisch angelegt.
 
 ### Spotify direkt im Browser einrichten
 - Unter **Einrichtung** und im **Medien-Browser → Spotify** kannst du Spotify Client ID & Client Secret (oder komplette Konfigurationszeilen per Einfügen im Browser) direkt ohne manuelles Bearbeiten von Server-Dateien hinterlegen.
